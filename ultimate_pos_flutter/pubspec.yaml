@@ -1,0 +1,86 @@
+name: ultimate_pos_flutter
+description: A mobile Point of Sale application for managing inventory, products, and sales with real-time barcode scanning.
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Networking
+  http: ^1.1.0
+  dio: ^5.4.0
+  retrofit: ^4.1.0
+  json_annotation: ^4.8.1
+
+  # State Management
+  provider: ^6.1.0
+  get: ^4.6.6
+
+  # Storage
+  shared_preferences: ^2.2.2
+  sqflite: ^2.3.2
+  path: ^1.9.0
+
+  # UI
+  flutter_screenutil: ^5.9.0
+  google_fonts: ^6.2.1
+  cached_network_image: ^3.3.1
+  shimmer: ^3.0.0
+
+  # Barcode Scanning
+  mobile_scanner: ^4.0.1
+  camera: ^0.10.5+9
+  permission_handler: ^11.3.1
+
+  # Date & Time
+  intl: ^0.19.0
+
+  # Notifications
+  flutter_local_notifications: ^17.2.1+2
+
+  # PDF & Printing
+  pdf: ^3.11.1
+  printing: ^5.13.2
+
+  # Utils
+  uuid: ^4.4.0
+  connectivity_plus: ^6.0.5
+  url_launcher: ^6.3.0
+
+  # Bloc Pattern (optional, for advanced state management)
+  flutter_bloc: ^8.1.6
+  bloc: ^8.1.4
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  flutter_lints: ^2.0.0
+  build_runner: ^2.4.0
+  retrofit_generator: ^8.0.0
+  json_serializable: ^6.7.0
+
+flutter:
+  uses-material-design: true
+
+  # assets:
+  #   - assets/images/
+  #   - assets/icons/
+  #   - assets/logos/
+
+  # fonts:
+  #   - family: Poppins
+  #     fonts:
+  #       - asset: assets/fonts/Poppins-Regular.ttf
+  #         weight: 400
+  #       - asset: assets/fonts/Poppins-Medium.ttf
+  #         weight: 500
+  #       - asset: assets/fonts/Poppins-SemiBold.ttf
+  #         weight: 600
+  #       - asset: assets/fonts/Poppins-Bold.ttf
+  #         weight: 700

@@ -1,0 +1,856 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import DashboardLayout from "@/components/layout/dashboard-layout";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { ProductImage } from "@/components/ui/product-image";
+import { Separator } from "@/components/ui/separator";
+import { useCustomers, useProducts, useMutation } from "@/lib/hooks";
+import { Customer, Product } from "@/lib/interfaces";
+import { apiService } from "@/lib/api";
+import { formatNaira, validateNigerianPhone, normalizeNigerianPhone } from "@/lib/nigerian-utils";
+import { toast } from "sonner";
+import {
+  Calculator,
+  CreditCard,
+  DollarSign,
+  Loader2,
+  Minus,
+  Plus,
+  Receipt,
+  Search,
+  ShoppingCart,
+  Trash2,
+  Users,
+  CheckCircle,
+  Printer,
+} from "lucide-react";
+import { useState } from "react";
+
+// Product and Customer interfaces
+
+interface CartItem {
+  id: number;
+  name: string;
+  price: number;
+  quantity: number;
+  total: number;
+  display_image: string | null;
+}
+
+export default function POSPage() {
+  const router = useRouter();
+  
+  // API hooks - use large page size to get most/all items for POS
+  const {
+    data: apiProducts,
+    loading: productsLoading,
+    error: productsError,
+    loadMore: loadMoreProducts,
+    paginationInfo: productsPagination,
+  } = useProducts({ limit: 1000 }); // Large limit for POS
+  const {
+    data: apiCustomers,
+    loading: customersLoading,
+    loadMore: loadMoreCustomers,
+    paginationInfo: customersPagination,
+  } = useCustomers({ limit: 1000 }); // Large limit for POS
+
+  // State management
+  const [cartItems, setCartItems] = useState<CartItem[]>([]);
+  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(
+    null
+  );
+  const [showCustomerModal, setShowCustomerModal] = useState(false);
+  const [showPaymentModal, setShowPaymentModal] = useState(false);
+  const [paymentPhone, setPaymentPhone] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState<"ussd" | "bank_transfer" | "pos">("ussd");
+  const [isProcessingPayment, setIsProcessingPayment] = useState(false);
+  const [productSearchTerm, setProductSearchTerm] = useState("");
+  const [customerSearchTerm, setCustomerSearchTerm] = useState("");
+
+  // Type the data arrays
+  const products: Product[] = apiProducts || [];
+  const customers: Customer[] = apiCustomers || [];
+
+  // Filter products based on search term and active status
+  const filteredProducts = products.filter((product) => {
+    const searchLower = productSearchTerm.toLowerCase();
+    const isActive = product.status === "ACTIVE" || product.status === null;
+    const matchesSearch =
+      (product.name || "").toLowerCase().includes(searchLower) ||
+      (product.description || "").toLowerCase().includes(searchLower);
+    return isActive && matchesSearch;
+  });
+
+  // Filter customers based on search term and active status
+  const filteredCustomers = customers.filter((customer) => {
+    const searchLower = customerSearchTerm.toLowerCase();
+    const fullName = `${customer.first_name || ""} ${
+      customer.last_name || ""
+    }`.toLowerCase();
+    const matchesSearch =
+      fullName.includes(searchLower) ||
+      (customer.email || "").toLowerCase().includes(searchLower) ||
+      (customer.phone || "").includes(searchLower);
+    return customer.is_active && matchesSearch;
+  });
+
+  // Cart operations
+  const addToCart = (product: Product) => {
+    setCartItems((prevItems) => {
+      const existingItem = prevItems.find((item) => item.id === product.id);
+
+      if (existingItem) {
+        return prevItems.map((item) =>
+          item.id === product.id
+            ? {
+                ...item,
+                quantity: item.quantity + 1,
+                total: (item.quantity + 1) * item.price,
+              }
+            : item
+        );
+      } else {
+        return [
+          ...prevItems,
+          {
+            id: product.id,
+            name: product.name,
+            price: product.price,
+            quantity: 1,
+            total: product.price,
+            display_image: product.display_image,
+          },
+        ];
+      }
+    });
+  };
+
+  const updateCartItemQuantity = (id: number, change: number) => {
+    setCartItems((prevItems) => {
+      return prevItems
+        .map((item) => {
+          if (item.id === id) {
+            const newQuantity = Math.max(0, item.quantity + change);
+            if (newQuantity === 0) {
+              return null; // Will be filtered out
+            }
+            return {
+              ...item,
+              quantity: newQuantity,
+              total: newQuantity * item.price,
+            };
+          }
+          return item;
+        })
+        .filter(Boolean) as CartItem[];
+    });
+  };
+
+  const removeFromCart = (id: number) => {
+    setCartItems((prevItems) => prevItems.filter((item) => item.id !== id));
+  };
+
+  const clearCart = () => {
+    setCartItems([]);
+    setSelectedCustomer(null);
+  };
+
+  // Nigerian payment handler
+  const handleNigerianPayment = async () => {
+    if (paymentMethod === "ussd" && !paymentPhone.trim()) {
+      toast.error("Please enter your phone number for USSD payment");
+      return;
+    }
+
+    // Validate Nigerian phone number for USSD
+    if (paymentMethod === "ussd") {
+      const isValid = validateNigerianPhone(paymentPhone);
+      if (!isValid) {
+        toast.error("Please enter a valid Nigerian phone number (e.g., +234 803 123 4567)");
+        return;
+      }
+    }
+
+    try {
+      setIsProcessingPayment(true);
+
+      // Close modal first
+      setShowPaymentModal(false);
+      const phone = paymentPhone;
+      setPaymentPhone("");
+
+      // Process the sale with the selected payment method
+      await processSale(paymentMethod, phone);
+
+    } catch (error) {
+      console.error("Payment failed:", error);
+      toast.error("Failed to process payment. Please try again.");
+    } finally {
+      setIsProcessingPayment(false);
+    }
+  };
+
+  // Process sale and create payment
+  const processSale = async (method: string, phone?: string) => {
+    try {
+      // Validate cart is not empty
+      if (cartItems.length === 0) {
+        toast.error("Please add items to cart before creating a sale");
+        return;
+      }
+
+      // Prepare sale data
+      const saleData = {
+        customer: selectedCustomer?.id || null,
+        items: cartItems.map(item => ({
+          product: item.id,
+          quantity: item.quantity
+        })),
+        discount: 0
+      };
+
+      console.log("Creating sale with data:", JSON.stringify(saleData, null, 2));
+
+      // Create the sale
+      const saleResponse: any = await apiService.post("/sales/", saleData);
+      console.log("Sale response:", saleResponse);
+      const sale = saleResponse.data || saleResponse;
+
+      if (!sale || !sale.id) {
+        throw new Error("Failed to create sale");
+      }
+
+      // Prepare payment data
+      const paymentData = {
+        sale: sale.id,
+        amount: total.toString(),
+        currency: "NGN",
+        payment_method: method,
+        reference: `${method.toUpperCase()}-${Date.now()}`,
+        status: method === "cash" ? "completed" : "pending",
+        phone_number: phone || null
+      };
+
+      // Create the payment record
+      await apiService.post("/payments/", paymentData);
+
+      // Show success message based on payment method
+      let successMessage = "Sale completed successfully!";
+      if (method === "ussd") {
+        successMessage = "USSD code sent! Please dial the code to complete payment.";
+      } else if (method === "bank_transfer") {
+        successMessage = "Sale created! Please complete the bank transfer.";
+      } else if (method === "pos") {
+        successMessage = "POS payment initiated! Please insert/tap card.";
+      }
+
+      toast.success(successMessage);
+
+      // Clear cart and reset state
+      setCartItems([]);
+      setSelectedCustomer(null);
+      setPaymentMethod("ussd"); // Reset to ussd (default first payment method)
+
+      // Navigate to the invoice page
+      router.push(`/sales/${sale.id}`);
+
+    } catch (error: any) {
+      console.error("Sale processing failed:", error);
+      console.error("Error response:", error?.response?.data);
+      
+      // Extract detailed error message
+      let errorMessage = "Failed to process sale. Please try again.";
+      
+      if (error?.response?.data) {
+        const errorData = error.response.data;
+        
+        // Handle various error formats
+        if (typeof errorData === 'string') {
+          errorMessage = errorData;
+        } else if (errorData.detail) {
+          errorMessage = errorData.detail;
+        } else if (errorData.message) {
+          errorMessage = errorData.message;
+        } else if (errorData.items) {
+          errorMessage = `Items error: ${JSON.stringify(errorData.items)}`;
+        } else if (errorData.error) {
+          errorMessage = errorData.error;
+        } else {
+          errorMessage = JSON.stringify(errorData);
+        }
+      } else if (error?.message) {
+        errorMessage = error.message;
+      }
+      
+      toast.error(errorMessage, { duration: 5000 });
+      throw error;
+    }
+  };
+
+  const openPaymentModal = (method: "ussd" | "bank_transfer" | "pos") => {
+    setPaymentMethod(method);
+    
+    // Pre-fill phone number if customer is selected and payment is USSD
+    if (method === "ussd" && selectedCustomer?.phone) {
+      let phone = selectedCustomer.phone.replace(/\s/g, "");
+      // Normalize to +234 format
+      if (phone.startsWith("0")) {
+        phone = "+234" + phone.substring(1);
+      } else if (!phone.startsWith("+")) {
+        phone = "+" + phone;
+      }
+      setPaymentPhone(phone);
+    }
+    setShowPaymentModal(true);
+  };
+
+  // Calculate totals
+  const subtotal = cartItems.reduce((sum, item) => sum + item.total, 0);
+  const tax = subtotal * 0.075; // 7.5% Nigerian VAT
+  const total = subtotal + tax;
+
+  return (
+    <DashboardLayout>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 h-[calc(100vh-8rem)]">
+        {/* Product Selection Area */}
+        <div className="lg:col-span-2 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-2xl font-bold">Point of Sale</h2>
+            <div className="flex items-center space-x-2">
+              <div className="relative flex-1 max-w-sm">
+                <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  placeholder="Search products..."
+                  className="pl-8"
+                  value={productSearchTerm}
+                  onChange={(e) => setProductSearchTerm(e.target.value)}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Product Grid */}
+          <Card className="flex-1">
+            <CardHeader>
+              <CardTitle>Products</CardTitle>
+              <CardDescription>
+                Select products to add to the current sale
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {productsLoading ? (
+                <div className="flex items-center justify-center py-8">
+                  <Loader2 className="h-8 w-8 animate-spin" />
+                  <span className="ml-2">Loading products...</span>
+                </div>
+              ) : productsError ? (
+                <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
+                  <p className="mb-4">Failed to load products</p>
+                  <p className="text-sm text-red-500">{productsError}</p>
+                </div>
+              ) : filteredProducts.length === 0 ? (
+                <div className="flex items-center justify-center py-8 text-muted-foreground">
+                  <p>
+                    {productSearchTerm
+                      ? `No products found matching "${productSearchTerm}"`
+                      : "No active products available for sale"}
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 max-h-[60vh] overflow-y-auto">
+                  {filteredProducts.map((product: Product) => (
+                    <div
+                      key={product.id}
+                      className="border rounded-lg p-4 hover:bg-accent/50 cursor-pointer transition-colors"
+                      onClick={() => addToCart(product)}
+                    >
+                      <div className="h-20 bg-muted rounded-lg flex items-center justify-center mb-3 overflow-hidden">
+                        {product.display_image ? (
+                          <ProductImage
+                            src={product.display_image}
+                            alt={product.name}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <ShoppingCart className="h-8 w-8 text-muted-foreground" />
+                        )}
+                      </div>
+                      <h3
+                        className="font-medium text-sm mb-1 truncate"
+                        title={product.name}
+                      >
+                        {product.name}
+                      </h3>
+                      <p
+                        className="text-xs text-muted-foreground mb-2 truncate"
+                        title={product.description}
+                      >
+                        {product.description}
+                      </p>
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-sm">
+                          {formatNaira(product.price)}
+                        </span>
+                        <Badge variant="outline" className="text-xs">
+                          ID: {product.id}
+                        </Badge>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Cart and Checkout Area */}
+        <div className="space-y-4">
+          {/* Current Sale */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center justify-between">
+                <span>Current Sale</span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowCustomerModal(true)}
+                >
+                  <Users className="mr-2 h-4 w-4" />
+                  {selectedCustomer
+                    ? `${selectedCustomer.first_name} ${selectedCustomer.last_name}`
+                    : "Select Customer"}
+                </Button>
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {/* Cart Items */}
+              <div className="space-y-3 max-h-64 overflow-y-auto">
+                {cartItems.length === 0 ? (
+                  <div className="text-center py-8 text-muted-foreground">
+                    <ShoppingCart className="h-12 w-12 mx-auto mb-2 opacity-50" />
+                    <p>Cart is empty</p>
+                    <p className="text-xs">Add products to start a sale</p>
+                  </div>
+                ) : (
+                  cartItems.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between p-2 border rounded"
+                    >
+                      <div className="flex items-center space-x-2 flex-1">
+                        <div className="h-8 w-8 bg-muted rounded flex items-center justify-center overflow-hidden">
+                          {item.display_image ? (
+                            <ProductImage
+                              src={item.display_image}
+                              alt={item.name}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <ShoppingCart className="h-4 w-4 text-muted-foreground" />
+                          )}
+                        </div>
+                        <div className="flex-1">
+                          <h4 className="text-sm font-medium truncate">
+                            {item.name}
+                          </h4>
+                          <p className="text-xs text-muted-foreground">
+                            {formatNaira(item.price)} each
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center space-x-2">
+                        <Button
+                          variant="outline"
+                          size="icon"
+                          className="h-6 w-6"
+                          onClick={() => updateCartItemQuantity(item.id, -1)}
+                        >
+                          <Minus className="h-3 w-3" />
+                        </Button>
+                        <span className="text-sm font-medium w-8 text-center">
+                          {item.quantity}
+                        </span>
+                        <Button
+                          variant="outline"
+                          size="icon"
+                          className="h-6 w-6"
+                          onClick={() => updateCartItemQuantity(item.id, 1)}
+                        >
+                          <Plus className="h-3 w-3" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-6 w-6"
+                          onClick={() => removeFromCart(item.id)}
+                        >
+                          <Trash2 className="h-3 w-3 text-red-500" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <Separator />
+
+              {/* Totals */}
+              <div className="space-y-2">
+                <div className="flex justify-between text-sm">
+                  <span>Subtotal:</span>
+                  <span>{formatNaira(subtotal)}</span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span>VAT (7.5%):</span>
+                  <span>{formatNaira(tax)}</span>
+                </div>
+                <Separator />
+                <div className="flex justify-between text-lg font-bold">
+                  <span>Total:</span>
+                  <span>{formatNaira(total)}</span>
+                </div>
+              </div>
+
+              {/* Payment Buttons - Nigerian Methods */}
+              <div className="space-y-2">
+                <Button
+                  className="w-full"
+                  size="lg"
+                  disabled={cartItems.length === 0 || isProcessingPayment}
+                  onClick={() => processSale("cash")}
+                >
+                  <DollarSign className="mr-2 h-4 w-4" />
+                  {isProcessingPayment ? "Processing..." : "Cash Payment"}
+                </Button>
+                <Button
+                  variant="outline"
+                  className="w-full"
+                  size="lg"
+                  disabled={cartItems.length === 0}
+                  onClick={() => openPaymentModal("pos")}
+                >
+                  <CreditCard className="mr-2 h-4 w-4" />
+                  POS (Card)
+                </Button>
+                <Button
+                  variant="outline"
+                  className="w-full"
+                  size="lg"
+                  disabled={cartItems.length === 0}
+                  onClick={() => openPaymentModal("ussd")}
+                >
+                  <CreditCard className="mr-2 h-4 w-4" />
+                  USSD Payment
+                </Button>
+                <Button
+                  variant="outline"
+                  className="w-full"
+                  size="lg"
+                  disabled={cartItems.length === 0}
+                  onClick={() => openPaymentModal("bank_transfer")}
+                >
+                  <CreditCard className="mr-2 h-4 w-4" />
+                  Bank Transfer
+                </Button>
+              </div>
+
+              {/* Quick Actions */}
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={cartItems.length === 0}
+                >
+                  <Receipt className="mr-2 h-4 w-4" />
+                  Receipt
+                </Button>
+                <Button variant="outline" size="sm">
+                  <Calculator className="mr-2 h-4 w-4" />
+                  Calculator
+                </Button>
+              </div>
+
+              {/* Clear Sale */}
+              <Button
+                variant="ghost"
+                className="w-full text-red-500 hover:text-red-600"
+                onClick={clearCart}
+                disabled={cartItems.length === 0}
+              >
+                <Trash2 className="mr-2 h-4 w-4" />
+                Clear Sale
+              </Button>
+            </CardContent>
+          </Card>
+
+          {/* Quick Actions */}
+          <Card>
+            <CardHeader>
+              <CardTitle>Quick Actions</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              <Button
+                variant="outline"
+                className="w-full justify-start"
+                onClick={() => setShowCustomerModal(true)}
+              >
+                <Users className="mr-2 h-4 w-4" />
+                {selectedCustomer ? "Change Customer" : "Add Customer"}
+              </Button>
+              <Button variant="outline" className="w-full justify-start">
+                <Calculator className="mr-2 h-4 w-4" />
+                Apply Discount
+              </Button>
+              <Button variant="outline" className="w-full justify-start">
+                <Receipt className="mr-2 h-4 w-4" />
+                Hold Sale
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+
+      {/* Customer Selection Modal */}
+      <Dialog open={showCustomerModal} onOpenChange={setShowCustomerModal}>
+        <DialogContent className="sm:max-w-[600px]">
+          <DialogHeader>
+            <DialogTitle>Select Customer</DialogTitle>
+            <DialogDescription>
+              Choose a customer for this sale or proceed without a customer.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            {/* Search */}
+            <div className="relative">
+              <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                placeholder="Search customers..."
+                className="pl-8"
+                value={customerSearchTerm}
+                onChange={(e) => setCustomerSearchTerm(e.target.value)}
+              />
+            </div>
+
+            {/* No Customer Option */}
+            <div
+              className={`p-3 border rounded-lg cursor-pointer transition-colors ${
+                selectedCustomer === null
+                  ? "bg-primary/10 border-primary"
+                  : "hover:bg-accent/50"
+              }`}
+              onClick={() => {
+                setSelectedCustomer(null);
+                setShowCustomerModal(false);
+              }}
+            >
+              <div className="flex items-center space-x-3">
+                <div className="h-10 w-10 bg-muted rounded-full flex items-center justify-center">
+                  <Users className="h-5 w-5 text-muted-foreground" />
+                </div>
+                <div>
+                  <h4 className="font-medium">Walk-in Customer</h4>
+                  <p className="text-sm text-muted-foreground">
+                    Proceed without customer details
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Customer List */}
+            <div className="max-h-96 overflow-y-auto space-y-2">
+              {customersLoading ? (
+                <div className="flex items-center justify-center py-8">
+                  <Loader2 className="h-6 w-6 animate-spin" />
+                  <span className="ml-2">Loading customers...</span>
+                </div>
+              ) : filteredCustomers.length === 0 ? (
+                <div className="text-center py-8 text-muted-foreground">
+                  <p>
+                    {customerSearchTerm
+                      ? `No customers found matching "${customerSearchTerm}"`
+                      : "No active customers found"}
+                  </p>
+                </div>
+              ) : (
+                filteredCustomers.map((customer) => (
+                  <div
+                    key={customer.id}
+                    className={`p-3 border rounded-lg cursor-pointer transition-colors ${
+                      selectedCustomer?.id === customer.id
+                        ? "bg-primary/10 border-primary"
+                        : "hover:bg-accent/50"
+                    }`}
+                    onClick={() => {
+                      setSelectedCustomer(customer);
+                      setShowCustomerModal(false);
+                      setCustomerSearchTerm("");
+                    }}
+                  >
+                    <div className="flex items-center space-x-3">
+                      <div className="h-10 w-10 bg-muted rounded-full flex items-center justify-center overflow-hidden">
+                        {customer.photo ? (
+                          <ProductImage
+                            src={customer.photo}
+                            alt={`${customer.first_name} ${customer.last_name}`}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <Users className="h-5 w-5 text-muted-foreground" />
+                        )}
+                      </div>
+                      <div className="flex-1">
+                        <h4 className="font-medium">
+                          {customer.first_name} {customer.last_name}
+                        </h4>
+                        <p className="text-sm text-muted-foreground">
+                          {customer.email} • {customer.phone}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="flex justify-end space-x-2 pt-4 border-t">
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setShowCustomerModal(false);
+                  setCustomerSearchTerm("");
+                }}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Nigerian Payment Modal */}
+      <Dialog open={showPaymentModal} onOpenChange={setShowPaymentModal}>
+        <DialogContent className="sm:max-w-[400px]">
+          <DialogHeader>
+            <DialogTitle>Nigerian Payment</DialogTitle>
+            <DialogDescription>
+              Complete your payment using Nigerian payment methods.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            {/* Order Summary */}
+            <div className="bg-muted/50 p-4 rounded-lg">
+              <h4 className="font-medium mb-2">Payment Summary</h4>
+              <div className="space-y-1 text-sm">
+                <div className="flex justify-between">
+                  <span>Items:</span>
+                  <span>
+                    {cartItems.length} item{cartItems.length !== 1 ? "s" : ""}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Subtotal:</span>
+                  <span>{formatNaira(subtotal)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>VAT (7.5%):</span>
+                  <span>{formatNaira(tax)}</span>
+                </div>
+                <div className="flex justify-between font-medium border-t pt-1">
+                  <span>Total:</span>
+                  <span>{formatNaira(total)}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Customer Info */}
+            {selectedCustomer && (
+              <div className="bg-blue-50 p-3 rounded-lg">
+                <div className="flex items-center space-x-2">
+                  <Users className="h-4 w-4 text-blue-600" />
+                  <div>
+                    <p className="font-medium text-sm">
+                      {selectedCustomer.first_name} {selectedCustomer.last_name}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {selectedCustomer.email}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Phone Number Input */}
+            <div className="space-y-2">
+              <label className="text-sm font-medium">
+                Phone Number for Payment
+              </label>
+              <Input
+                type="tel"
+                placeholder="+234 803 123 4567"
+                value={paymentPhone}
+                onChange={(e) => setPaymentPhone(e.target.value)}
+                className="text-center"
+                disabled={isProcessingPayment}
+              />
+              <p className="text-xs text-muted-foreground">
+                Enter your Nigerian phone number (e.g., +234 803 123 4567)
+              </p>
+            </div>
+
+            {/* Action Buttons */}
+            <div className="flex space-x-2 pt-4">
+              <Button
+                variant="outline"
+                className="flex-1"
+                onClick={() => {
+                  setShowPaymentModal(false);
+                  setPaymentPhone("");
+                }}
+                disabled={isProcessingPayment}
+              >
+                Cancel
+              </Button>
+              <Button
+                className="flex-1"
+                onClick={handleNigerianPayment}
+                disabled={!paymentPhone.trim() || isProcessingPayment}
+              >
+                {isProcessingPayment ? (
+                  <>
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    Processing...
+                  </>
+                ) : (
+                  <>
+                    <CreditCard className="mr-2 h-4 w-4" />
+                    Complete Payment
+                  </>
+                )}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </DashboardLayout>
+  );
+}

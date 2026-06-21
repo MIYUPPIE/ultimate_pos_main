@@ -1,0 +1,344 @@
+import axios, { AxiosError, AxiosResponse } from "axios";
+import { toast } from "sonner";
+
+// Create axios instance with base configuration and timeout
+const api = axios.create({
+  baseURL: process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000",
+  headers: {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  },
+  timeout: 30000, // 30 second timeout
+});
+
+// Track ongoing token refresh to prevent multiple simultaneous refreshes
+let tokenRefreshPromise: Promise<string | null> | null = null;
+
+/**
+ * Refresh the access token using the refresh token
+ */
+const refreshAccessToken = async (): Promise<string | null> => {
+  try {
+    const refreshToken = localStorage.getItem("refresh_token");
+    if (!refreshToken) {
+      return null;
+    }
+
+    const response = await axios.post(
+      `${process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000"}/api/auth/token/refresh/`,
+      { refresh: refreshToken }
+    );
+
+    const newAccessToken = response.data.access;
+    localStorage.setItem("access_token", newAccessToken);
+    return newAccessToken;
+  } catch (error) {
+    console.error("Token refresh failed:", error);
+    localStorage.removeItem("access_token");
+    localStorage.removeItem("refresh_token");
+    return null;
+  }
+};
+
+// Request interceptor to add authorization token
+api.interceptors.request.use(
+  (config) => {
+    // Get token from localStorage
+    const token = localStorage.getItem("access_token");
+
+    // Add authorization header if token exists
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+
+    return config;
+  },
+  (error) => {
+    return Promise.reject(error);
+  }
+);
+
+// Response interceptor to handle common errors and token refresh
+api.interceptors.response.use(
+  (response: AxiosResponse) => {
+    return response;
+  },
+  async (error: AxiosError) => {
+    const originalRequest = error.config as any;
+
+    // Handle 401 Unauthorized errors - try to refresh token
+    if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
+      originalRequest._retry = true;
+
+      try {
+        // If token refresh is already in progress, wait for it
+        if (!tokenRefreshPromise) {
+          tokenRefreshPromise = refreshAccessToken();
+        }
+
+        const newToken = await tokenRefreshPromise;
+        tokenRefreshPromise = null;
+
+        if (newToken) {
+          originalRequest.headers.Authorization = `Bearer ${newToken}`;
+          return api(originalRequest);
+        } else {
+          // Token refresh failed, redirect to login
+          toast.error("Session expired. Please login again.");
+          window.location.href = "/auth/login";
+        }
+      } catch (refreshError) {
+        console.error("Token refresh error:", refreshError);
+        toast.error("Session expired. Please login again.");
+        window.location.href = "/auth/login";
+        tokenRefreshPromise = null;
+      }
+    }
+
+    // Handle 403 Forbidden errors
+    if (error.response?.status === 403) {
+      toast.error(
+        "Access denied. You don't have permission to perform this action."
+      );
+    }
+
+    // Handle 404 Not Found errors
+    if (error.response?.status === 404) {
+      console.warn("Resource not found:", error.config?.url);
+    }
+
+    // Handle 400 Bad Request errors
+    if (error.response?.status === 400) {
+      const errorData = error.response?.data as any;
+      const errorMessage = errorData?.detail || errorData?.message || "Invalid request";
+      console.error("Bad request error:", errorMessage);
+    }
+
+    // Handle 500 Internal Server Error
+    if (error.response?.status === 500) {
+      toast.error("Internal server error. Please try again later.");
+      console.error("Server error:", error.response?.data);
+    }
+
+    // Handle timeout errors
+    if (error.code === "ECONNABORTED") {
+      toast.error("Request timeout. Please try again.");
+    }
+
+    // Handle network errors
+    if (!error.response) {
+      toast.error("Network error. Please check your connection.");
+      console.error("Network error:", error.message);
+    }
+
+    return Promise.reject(error);
+  }
+);
+
+// Helper function to ensure URL has /api/ prefix
+const ensureApiPrefix = (url: string): string => {
+  // If URL already starts with /api/, return as is
+  if (url.startsWith("/api/")) {
+    return url;
+  }
+  // If URL starts with /, add api prefix
+  if (url.startsWith("/")) {
+    return `/api${url}`;
+  }
+  // Otherwise, add /api/ prefix
+  return `/api/${url}`;
+};
+
+// API service functions for common operations
+export const apiService = {
+  // Generic GET request with query parameters support
+  get: <T = any>(url: string, params = {}, config = {}) =>
+    api.get<T>(ensureApiPrefix(url), { ...config, params }),
+
+  // Generic POST request
+  post: <T = any>(url: string, data = {}, config = {}) =>
+    api.post<T>(ensureApiPrefix(url), data, config),
+
+  // Generic PUT request
+  put: <T = any>(url: string, data = {}, config = {}) =>
+    api.put<T>(ensureApiPrefix(url), data, config),
+
+  // Generic PATCH request
+  patch: <T = any>(url: string, data = {}, config = {}) =>
+    api.patch<T>(ensureApiPrefix(url), data, config),
+
+  // Generic DELETE request with query parameters support
+  delete: <T = any>(url: string, params = {}, config = {}) =>
+    api.delete<T>(ensureApiPrefix(url), { ...config, params }),
+
+  // Photos API
+  photos: {
+    getAll: (params = {}) => api.get("/photos/", { params }),
+    getById: (id: number, params = {}) => api.get(`/photos/${id}/`, { params }),
+    create: (formData: FormData) =>
+      api.post("/photos/", formData, {
+        headers: {
+          "Content-Type": "multipart/form-data",
+        },
+      }),
+    update: (id: number, formData: FormData) =>
+      api.put(`/photos/${id}/`, formData, {
+        headers: {
+          "Content-Type": "multipart/form-data",
+        },
+      }),
+    delete: (id: number) => api.delete(`/photos/${id}/`),
+  },
+
+  // Products API
+  products: {
+    getAll: (params = {}) => api.get("/api/products/", { params }),
+    getById: (id: number, params = {}) =>
+      api.get(`/api/products/${id}/`, { params }),
+    create: (data: any) => api.post("/api/products/", data),
+    update: (id: number, data: any) => api.put(`/api/products/${id}/`, data),
+    delete: (id: number) => api.delete(`/api/products/${id}/`),
+  },
+  // Tax Groups API
+  taxGroups: {
+    getAll: (params = {}) => api.get("/products/tax-groups/api/", { params }),
+    getById: (id: number, params = {}) =>
+      api.get(`/products/tax-groups/api/${id}/`, { params }),
+    create: (data: any) => api.post("/products/tax-groups/api/", data),
+    update: (id: number, data: any) =>
+      api.put(`/products/tax-groups/api/${id}/`, data),
+    delete: (id: number) => api.delete(`/products/tax-groups/api/${id}/`),
+  },
+
+  // Product Categories API
+  productCategories: {
+    getAll: (params = {}) => api.get("/api/product-categories/", { params }),
+    getById: (id: number, params = {}) =>
+      api.get(`/api/product-categories/${id}/`, { params }),
+    create: (data: any) => api.post("/api/product-categories/", data),
+    update: (id: number, data: any) =>
+      api.put(`/product/categories/${id}/`, data),
+    delete: (id: number) => api.delete(`/api/product-categories/${id}/`),
+  },
+
+  // Sales API
+  sales: {
+    getAll: (params = {}) => api.get("/api/sales/", { params }),
+    getById: (id: number, params = {}) =>
+      api.get(`/api/sales/${id}/`, { params }),
+    create: (data: any) => api.post("/api/sales/", data),
+    update: (id: number, data: any) => api.put(`/api/sales/${id}/`, data),
+    delete: (id: number) => api.delete(`/api/sales/${id}/`),
+  },
+
+  // Customers API
+  customers: {
+    getAll: (params = {}) => api.get("/api/customers/", { params }),
+    getById: (id: number, params = {}) =>
+      api.get(`/api/customers/${id}/`, { params }),
+    create: (data: any) => api.post("/api/customers/", data),
+    update: (id: number, data: any) => api.put(`/api/customers/${id}/`, data),
+    delete: (id: number) => api.delete(`/api/customers/${id}/`),
+  },
+
+  // Stock API
+  stock: {
+    getAll: (params = {}) => api.get("/api/inventory/", { params }),
+    getById: (id: number, params = {}) =>
+      api.get(`/api/inventory/${id}/`, { params }),
+    update: (id: number, data: any) => api.put(`/api/inventory/${id}/`, data),
+  },
+
+  // Reports API
+  reports: {
+    getSalesReport: (params = {}) => api.get("/api/reports/sales/", { params }),
+    getInventoryReport: (params = {}) =>
+      api.get("/api/reports/inventory/", { params }),
+    getCustomerReport: (params = {}) =>
+      api.get("/api/reports/customers/", { params }),
+    getFinancialReport: (params = {}) =>
+      api.get("/api/reports/financial/", { params }),
+  },
+
+  // Suppliers API
+  suppliers: {
+    getAll: (params = {}) => api.get("/api/suppliers/", { params }),
+    getById: (id: number, params = {}) =>
+      api.get(`/api/suppliers/${id}/`, { params }),
+    create: (data: any) => api.post("/api/suppliers/", data),
+    update: (id: number, data: any) => api.put(`/api/suppliers/${id}/`, data),
+    delete: (id: number) => api.delete(`/api/suppliers/${id}/`),
+  },
+
+  // Settings/Profile API
+  settings: {
+    getProfile: (params = {}) => api.get("/api/auth/profile/", { params }),
+    updateProfile: (data: any) => api.put("/api/auth/profile/", data),
+    getBusinessSettings: (params = {}) =>
+      api.get("/api/settings/business/", { params }),
+    updateBusinessSettings: (data: any) =>
+      api.put("/api/settings/business/", data),
+    getSystemSettings: (params = {}) =>
+      api.get("/api/settings/system/", { params }),
+    updateSystemSettings: (data: any) => api.put("/api/settings/system/", data),
+  },
+  // Dashboard
+  dashboard: {
+    getAll: (params = {}) => api.get("dashboard/", { params }),
+  },
+  // Profile API
+  profile: {
+    get: (params = {}) => api.get("/api/auth/profile/", { params }),
+    update: (data: any) => api.put("/api/auth/profile/", data),
+  },
+
+  // User management API
+  users: {
+    getAll: (params = {}) => api.get("/api/users/", { params }),
+    getById: (id: number, params = {}) =>
+      api.get(`/api/users/${id}/`, { params }),
+    create: (data: any) => api.post("/api/users/", data),
+    update: (id: number, data: any) => api.put(`/api/users/${id}/`, data),
+    delete: (id: number) => api.delete(`/api/users/${id}/`),
+    resetPassword: (id: number, data: any) =>
+      api.post(`/api/users/${id}/reset-password/`, data),
+    updateStatus: (id: number, data: any) =>
+      api.post(`/api/users/${id}/status/`, data),
+    assignRole: (id: number, data: any) =>
+      api.post(`/api/users/${id}/assign-role/`, data),
+    stats: () => api.get("/api/users/stats/"),
+  },
+  roles: {
+    getAll: (params = {}) => api.get("/api/roles/", { params }),
+  },
+  permissions: {
+    getAll: (params = {}) => api.get("/api/permissions/", { params }),
+  },
+
+  // Authentication API (doesn't need token)
+  auth: {
+    login: (credentials: { username: string; password: string }) =>
+      axios.post(
+        `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/auth/token/`,
+        credentials,
+        {
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+        }
+      ),
+    refresh: (refreshToken: string) =>
+      axios.post(
+        `${process.env.NEXT_PUBLIC_BACKEND_URL}/api/auth/token/refresh/`,
+        {
+          refresh: refreshToken,
+        }
+      ),
+    logout: () => api.get("/accounts/logout-api/"),
+  },
+};
+
+// Export the configured axios instance and service
+export default api;
+export { api };
